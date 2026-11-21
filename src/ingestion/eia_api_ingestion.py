@@ -13,56 +13,6 @@ EIA_BASE_URL = "https://api.eia.gov/v2/"
 N_MAX_ROWS_EIA_API = 5000
 
 ## FUNCTIONS
-def _build_view_url(
-        api_key: str,
-        route_ids: Optional[List[str]] = None,
-        view_data_size: bool = False,
-        view_facet_metadata: bool = False,
-        facet_id_to_view: str = None
-    ) -> str:
-    """
-    Create a URL to pass to the EIA API from the given API key and route IDs list.
-
-    Args:
-        api_key: The user's EIA API key as a string.
-        route_ids: List of strings of route IDs in order from highest to lowest in their lineage. Default is None.
-            An empty or None route_ids list will return the base EIA API URL.
-        view_data_size: Whether to append the "/data" segment to view the dataset's size metadata.
-            Defaults to False.
-        view_facet_metadata: Whether to append the "/facet/{facet_id_to_view}" segment to view
-            metadata for a specific facet. Defaults to False.
-        facet_id_to_view: Facet ID to view metadata for when view_facet_metadata is True. Required
-            in that case; ignored otherwise. Defaults to None.
-
-    Returns:
-        The EIA URL as a string.
-
-    Raises:
-        ValueError: If view_facet_metadata is True and facet_id_to_view is not given.
-
-    TODO: Add asserts or error handling
-    TODO: Update args logic for route_ids to handle optional None type
-    TODO: Update logic to handle when view_data and facet_ids override one another
-    """
-    eia_base_url = EIA_BASE_URL
-    api_key_substr = "?api_key=" + api_key
-
-    route_id_substr = ""
-    if route_ids:
-        route_id_substr = "/".join(route_ids)
-
-    view_data_substr = ""
-    if view_data_size:
-        view_data_substr = "/data"
-
-    view_facet_metadata_substr = ""
-    if view_facet_metadata:
-        if not facet_id_to_view:
-            raise ValueError("facet_id_to_view must be nonempty when view_facet_metadata is True.")
-        view_facet_metadata_substr = f"/facet/{facet_id_to_view}"
-
-    return f"{eia_base_url}{route_id_substr}{view_data_substr}{view_facet_metadata_substr}{api_key_substr}"
-
 def _build_data_request_params(
     api_key: str, 
     data_params: dict
@@ -88,36 +38,36 @@ def _build_data_request_params(
     TODO: Rename "data_params" arg to "params"
     """
 
-    data_cols_params = {"data[]": data_params["data_columns"]}
+    data_cols_params = {"data[]": data_params.get("data_columns")}
 
     facet_params = {}
-    if data_params["facets"]:
+    if data_params.get("facets"):
         for facet_id, facet_values in data_params["facets"].items():
             facet_params.update({f"facets[{facet_id}][]": facet_values})
 
     freq_params = {}
-    if data_params["freq"]:
+    if data_params.get("freq"):
         freq_params.update({"frequency": data_params["freq"]})
     
     date_range_params = {}
-    if data_params["start_date"]:
+    if data_params.get("start_date"):
         date_range_params.update({"start": data_params["start_date"]})
 
-    if data_params["end_date"]:
+    if data_params.get("end_date"):
         date_range_params.update({"end": data_params["end_date"]})
 
     sort_by_params = {}
-    if data_params["sort_by"]:
+    if data_params.get("sort_by"):
         for pref, (col_name, direction) in enumerate(data_params["sort_by"].items()):
             sort_by_params.update({f"sort[{pref}][column]": col_name})
             sort_by_params.update({f"sort[{pref}][direction]": direction})
 
     subset_params = {}
-    if data_params["subset"]:
+    if data_params.get("subset"):
         subset_params.update({"length": data_params["subset"]})
 
     offset_params = {}
-    if data_params["offset"]:
+    if data_params.get("offset"):
         offset_params.update({"offset": data_params["offset"]})
 
     data_request_params = {"api_key": api_key}
@@ -153,7 +103,7 @@ def _make_url_request(
     if status_code == 200:
         return response
     else:
-        url_without_api_key = url.split("api_key=")[0] + "api_key=..."
+        url_without_api_key = url.replace(params["api_key"], "...") # make sure params["api_key"] wont fail
         raise ValueError(f"Failed request with status code {status_code} for given url: {url_without_api_key}")
 
 def _check_valid_api_key(api_key: str):
@@ -174,123 +124,12 @@ def _check_valid_api_key(api_key: str):
     TODO: Determine if a different request method is better instead of retrieving entire response, e.g., not requests.get
     """
 
-    url_to_check = _build_view_url(api_key=api_key)
-
     try:
-        response = _make_url_request(url=url_to_check)
+        response = _make_url_request(url=EIA_BASE_URL, params={"api_key": api_key})
         return response.status_code == 200
     except ValueError as e:
-        raise ValueError(f"Something went wrong! Check your EIA API key.\nReceived error: {e}")
-
-def _get_valid_route_ids(api_key: str, route_ids: List[str]) -> tuple:
-    """
-    Make iterative client requests to check if each of the route IDs are valid and terminal.
-
-    A valid route ID is one that exists in the response JSON object for that route. A terminal route ID
-    does not contain any further subroutes (i.e., and there exists a dataset for that route ID lineage).
-
-    The validation check halts at the first instance of an invalid route ID which will result in unchecked
-    route IDs having NoneType values in the return lists.
-
-    Args:
-        api_key: The user's EIA API key as a string.
-        route_ids: List of strings of route IDs in order from highest to lowest in their lineage.
-            An empty or None route_ids list will return the base EIA API URL.
-
-    Returns:
-        route_ids_valid: List of Booleans or NoneTypes representing if the corresponding route ID is valid or not.
-            None means it was not checked due to a higher failure.
-        route_ids_terminal: List of Booleans or NoneTypes representing if the corresponding route ID is
-            terminal or not. None means it was not checked due to a failure (invalid route ID).
-        failing_route_id: Invalid route ID that resulted in the first failure as a string, if available.
-
-    TODO: Build better exception handling for make request
-    TODO: Update typehinting: better object stating
-    """
-    if route_ids == []:
-        return [], [], None
-
-    route_ids_valid = [None]*len(route_ids)
-    route_ids_terminal = [None]*len(route_ids)
-    failing_route_id = None
-
-    # Make initial request here
-    initial_route_url = _build_view_url(api_key=api_key, route_ids=route_ids)
-    try:
-        initial_request = _make_url_request(url=initial_route_url)
-        initial_response = initial_request.json()["response"]
-
-        route_ids_valid = [True]*len(route_ids)
-        route_ids_terminal = [False]*(len(route_ids) - 1)
-        
-        if "routes" in initial_response.keys():
-            route_ids_terminal += [False]
-        else:
-            route_ids_terminal += [True]
-        
-        return route_ids_valid, route_ids_terminal, failing_route_id
-    except ValueError as e:
-        # Excepts case where request returned not 200: need custom exception here
-        pass
-
-    # Invalid initial request triggers validation walk
-    for n_routes in range(len(route_ids)):
-        route_ids_sublist = route_ids[:n_routes + 1]
-        route_url = _build_view_url(api_key=api_key, route_ids=route_ids_sublist)
-
-        try:
-            response = _make_url_request(url=route_url)
-            response_dict = response.json()["response"]
-        except Exception as e: # will need to except only the case where the parent route id is wrong, will need to let it raise any other make request error
-            route_ids_valid[n_routes] = False
-            failing_route_id = route_ids_sublist[-1]
-            # print(f"Exception raised was:\n{e}") # check # Incorrect route ids give a 404
-            break
-
-        if response_dict["id"] == route_ids_sublist[-1]:
-            route_ids_valid[n_routes] = True
-            is_terminal = "routes" not in response_dict.keys()
-            route_ids_terminal[n_routes] = is_terminal
-        else:
-            route_ids_valid[n_routes] = False
-            failing_route_id = route_ids_sublist[-1]
-            break
-
-    return route_ids_valid, route_ids_terminal, failing_route_id
-
-def _get_subroutes(api_key: str, route_ids: Optional[List[str]] = None) -> dict:
-    """
-    Display the non-terminal route information for the given URL's route lineage as a pandas dataframe.
-
-    If the route lineage is terminal or there is an error in the URL request, a ValueError will be raised.
-
-    Args:
-        api_key: The user's EIA API key as a string.
-        route_ids: List of strings of route IDs in order from highest to lowest in their lineage.
-            An empty or None route_ids list will display the top-level route IDs. Defaults to None.
-
-    Raises:
-        ValueError: If the "routes" key is not found in the returned response object.
-    """
-    url = _build_view_url(api_key=api_key, route_ids=route_ids)
-    response = _make_url_request(url=url)
-    response_dict = response.json()["response"]
-
-    if "routes" not in response_dict.keys():
-        raise ValueError('"routes" key not found in returned response object.')
-
-    if route_ids == []:
-        print("No valid route IDs were found.")
-        print(f"Here are the valid route IDs to choose from.\n")
-    else:
-        route_id_path = "/".join(route_ids)
-        print(f"No terminal route IDs found.")
-        print(f"Here are the valid route IDs to choose from for route path: {route_id_path}\n")
-
-    routes_df = pd.DataFrame(response_dict["routes"])
-    routes_df.columns = ["route_" + col for col in routes_df.columns]
-
-    return {"subroutes": routes_df}
+        # raise ValueError(f"Something went wrong! Check your EIA API key.\nReceived error: {e}")
+        print(f"Something went wrong! Check your API key is valid.\n\nReceived error:\n{e}")
 
 def _build_route_lineage(raw_route_ids: List[str]) -> str:
     """
@@ -309,99 +148,9 @@ def _build_route_lineage(raw_route_ids: List[str]) -> str:
 
     return " -> ".join(cleaned_routes_ids)
 
-def _extract_facet_metadata(
-    api_key: str,
-    route_ids: List[str],
-    base_metadata_response: dict,
-    facet_ids: Optional[List[str]]
-) -> dict:
-    """
-    Extract and format facet and subfacet metadata for a terminal route.
-
-    Validates the given facet IDs against the facets listed in the base metadata response. If no
-    facet IDs are given, or none of the given ones are valid, subfacet metadata is retrieved for
-    all available facets instead.
-
-    Args:
-        api_key: The user's EIA API key as a string.
-        route_ids: List of strings of route IDs in order from highest to lowest in their lineage,
-            for a terminal route.
-        base_metadata_response: The base metadata response dict for the route (the "response" key's
-            value), used to validate facet_ids against the route's available facets.
-        facet_ids: List of facet ID strings to retrieve subfacet metadata for. An empty list or None
-            will retrieve subfacet metadata for all available facets.
-
-    Returns:
-        Dict with keys "counts" (a dataframe of subfacet counts per valid facet ID), "subfacets"
-        (a dict mapping each valid facet ID to its subfacet metadata dataframe), and "empty_facets"
-        (a Boolean, True if metadata was retrieved for all facets because no valid facet IDs were
-        requested).
-
-    TODO: Figure out how to not have it run the pd.df extractions if facet_ids is []
-    """
-    bmr_facets = [facet["id"] for facet in base_metadata_response["facets"]]
-    empty_valid_facet_ids = False
-
-    # If empty facet_ids, retrieve all info for all facets.
-    if facet_ids == []:
-        empty_valid_facet_ids = True
-        valid_facet_ids = bmr_facets
-        print("No facet IDs were passed in.")
-    else:
-        # Validate facet IDs
-        facet_ids_valid = [facet_id in bmr_facets for facet_id in facet_ids]
-
-        if not all(facet_ids_valid):
-            valid_facet_ids = [facet for facet, valid in zip(facet_ids, facet_ids_valid) if valid]
-            invalid_facet_ids = [facet for facet, valid in zip(facet_ids, facet_ids_valid) if not valid]
-
-            if valid_facet_ids == []:
-                empty_valid_facet_ids = True
-                valid_facet_ids = bmr_facets
-                print(f"No valid facet IDs were found in the given list.\n")
-
-            else:
-                print(f"Facet IDs {invalid_facet_ids} were invalid.")
-                print("Results will only display for remaining valid facet IDs.\n")
-
-        else:
-            valid_facet_ids = facet_ids
-
-    # Extract metadata per facet ID
-    subfacet_counts = []
-    facet_metadata_dfs = []
-
-    for facet_id in valid_facet_ids:
-        facet_metadata_url = _build_view_url(
-            api_key=api_key,
-            route_ids=route_ids,
-            view_facet_metadata=True,
-            facet_id_to_view=facet_id
-        )
-        facet_metadata_response = _make_url_request(url=facet_metadata_url)
-        fmr = facet_metadata_response.json()["response"]
-
-        subfacet_counts.append(fmr["totalFacets"])
-
-        # Add logic gate here for if empty_facets is True and make facet_metadata_df a None
-        subfacet_df = pd.DataFrame(fmr["facets"])
-        subfacet_df.columns = ["subfacet_" + col for col in subfacet_df.columns]
-        facet_metadata_dfs.append(subfacet_df)
-
-    subfacet_counts_df = pd.DataFrame(
-        zip(valid_facet_ids, subfacet_counts),
-        columns=["Facet ID", "Subfacet Count"]
-    )
-
-    subfacet_metadata = dict(zip(valid_facet_ids, facet_metadata_dfs))
-
-    return {"counts": subfacet_counts_df, "subfacets": subfacet_metadata, "empty_facets": empty_valid_facet_ids}
-
 def _extract_metadata(
-    api_key: str,
-    route_ids: List[str],
-    get_subfacet_metadata: bool = False,
-    facet_ids_to_view: List[str] = None
+    response: dict,
+    route_ids: List[str]
 ) -> dict:
     """
     Retrieve and format base metadata for a terminal route, optionally with subfacet metadata.
@@ -421,50 +170,41 @@ def _extract_metadata(
         "defaults", "frequency", "facets", and "data") and "facets" (the dict returned by
         _extract_facet_metadata when get_subfacet_metadata is True, else None).
     """
-    base_metadata_url = _build_view_url(api_key=api_key, route_ids=route_ids)
-    base_metadata_response = _make_url_request(url=base_metadata_url)
-    bmr = base_metadata_response.json()["response"]
 
-    size_metadata_url = _build_view_url(api_key=api_key, route_ids=route_ids, view_data_size=True)
-    size_metadata_response = _make_url_request(url=size_metadata_url)
-    smr = size_metadata_response.json()["response"]
-
-    n_rows = smr["total"]
-
-    route_desc = bmr["description"].replace("\r\n", " ")
+    route_desc = response.get("description").replace("\r\n", " ")
     route_desc = " ".join(route_desc.split())
 
     route_lineage = _build_route_lineage(raw_route_ids=route_ids)
     full_route_id = "/".join(route_ids)
 
     general_df = pd.DataFrame(
-        [route_ids[-1], full_route_id, route_lineage, n_rows, bmr.get("name", route_ids[-1]), route_desc],
-        index=["Route ID", "Full Route ID", "Route Lineage",  "Row Count", "Route Name", "Description"],
+        [route_ids[-1], full_route_id, route_lineage, response.get("name", route_ids[-1]), route_desc],
+        index=["Route ID", "Full Route ID", "Route Lineage", "Route Name", "Description"],
         columns=[""]
     )
 
     date_ranges_df = pd.DataFrame(
-        [bmr["startPeriod"], bmr["endPeriod"]],
+        [response.get("startPeriod"), response.get("endPeriod")],
         index=["Start Period", "End Period"],
         columns=["period"]
     ).reset_index(names=["date"])
 
     defaults_df = pd.DataFrame(
-        [bmr["defaultDateFormat"], bmr["defaultFrequency"]],
+        [response.get("defaultDateFormat"), response.get("defaultFrequency")],
         index=["Default Date Format", "Default Frequency"],
         columns=["value"]
     ).reset_index(names=["setting"])
 
-    freq_df = pd.DataFrame(bmr["frequency"])
+    freq_df = pd.DataFrame(response.get("frequency"))
     freq_df.columns = ["frequency_" + col for col in freq_df.columns]
 
-    facets_df = pd.DataFrame(bmr["facets"])
+    facets_df = pd.DataFrame(response.get("facets"))
     facets_df.columns = ["facet_" + col for col in facets_df.columns]
 
-    data_df = pd.DataFrame(bmr["data"]).transpose().reset_index(names=["id"])
+    data_df = pd.DataFrame(response.get("data")).transpose().reset_index(names=["id"])
     data_df.columns = ["data_" + col for col in data_df.columns]
 
-    base_metadata_dfs = {
+    metadata_dfs = {
         "general": general_df,
         "date_ranges": date_ranges_df,
         "defaults": defaults_df,
@@ -473,20 +213,7 @@ def _extract_metadata(
         "data": data_df
     }
 
-    # Optional subfacet information
-    facets_metadata = None
-    if get_subfacet_metadata:
-        if not facet_ids_to_view:
-            facet_ids_to_view = []
-
-        facets_metadata = _extract_facet_metadata(
-            api_key=api_key,
-            route_ids=route_ids,
-            base_metadata_response=bmr,
-            facet_ids=facet_ids_to_view
-        )
-
-    return {"base": base_metadata_dfs, "facets": facets_metadata, "response": bmr}
+    return metadata_dfs
 
 def _side_by_side(*dfs, titles: List[str], align: str = "right"):
     """
@@ -536,255 +263,19 @@ def _display_metadata(metadata: dict) -> None:
 
     TODO: Explore best align values for each?
     """
-    base_metadata = metadata["base"]
-    facet_metadata = metadata["facets"]
 
     spacer = "-"*25
     print(f"{spacer} Route Metadata Info {spacer}")
 
-    _side_by_side(base_metadata["general"], titles=["General Info"], align="justify")
-    _side_by_side(base_metadata["date_ranges"], base_metadata["defaults"], titles=["Date Ranges", "Defaults"])
-    _side_by_side(base_metadata["frequency"], titles=["Frequencies"])
-    _side_by_side(base_metadata["data"], base_metadata["facets"], titles=["Data", "Facets"])
-
-    if facet_metadata is None:
-        print("No facet metadata found in response.")
-    else:
-        subfacet_counts_df = facet_metadata["counts"]
-        subfacet_metadata = facet_metadata["subfacets"]
-        empty_facets = facet_metadata["empty_facets"]
-
-        # TODO: Make this an if-else block?
-        if empty_facets:
-            print("Displaying subfacet metadata for all available facet IDs.")
-
-        _side_by_side(subfacet_counts_df, titles=["Subfacet Counts by Facet ID"])
-
-        if not empty_facets:
-            print(f"Displaying sample subfacet info for requested facet IDs.")
-            for facet_id in subfacet_metadata.keys():
-                _side_by_side(subfacet_metadata[facet_id].head(5), titles=[f"{facet_id} (sample)"])
-
-def _extract_response(
-    api_key: str,
-    user_route_ids: list[str],
-    route_ids_valid: list[bool],
-    route_ids_terminal: list[bool],
-    failing_route_id: str | None,
-    get_subfacet_metadata: bool = False,
-    facet_ids_to_view: Optional[List[str]] = None
-) -> dict:
-    """
-    Display information about the given route lineage from the EIA API.
-
-    If a given route lineage is terminal (i.e., there isn't a further subset of that data), then
-    all metadata for that dataset will be displayed. Else, non-terminal routes will display a dataframe
-    of available subroutes to select from to find a terminal route ID.
-
-    If a route ID is invalid, the checker will halt and the user will be notified. A valid route will be attempted
-    with a higher-level route lineage, if available.
-
-    Args:
-        api_key: String of user's EIA API key.
-        user_route_ids: List of route IDs the user submitted as strings.
-        route_ids_valid: List of Booleans or NoneTypes representing if the corresponding route ID is valid or not.
-            None means it was not checked due to a higher failure.
-        route_ids_terminal: List of Booleans or NoneTypes representing if the corresponding route ID is
-            terminal or not. None means it was not checked due to a failure to be a valid route ID.
-        failing_route_id: Invalid route ID that resulting in the first failure as a string, if available.
-
-    Raises:
-        AssertionError: If any of the following lists have a mismatch in length: user_route_ids, route_ids_valid, route_ids_terminal
-        ValueError: If more than one terminal ID is found (rare).
-        ValueError: If an edge case is found in the possible combinations of Boolean logic in the args.
-
-    TODO: Decide if using np.all() and np.any() is better in if statements
-    """
-    incorrect_arg_length_assert_msg = f"All route arguments must be of the same length."
-    assert len(user_route_ids) == len(route_ids_valid), incorrect_arg_length_assert_msg
-    assert len(user_route_ids) == len(route_ids_terminal), incorrect_arg_length_assert_msg
-    assert len(route_ids_valid) == len(route_ids_terminal), incorrect_arg_length_assert_msg
-
-    if False in route_ids_valid:
-        print(f"Route ID {failing_route_id} is not a valid route ID.\n")
-        valid_route_ids_sublist = [route for route, valid in zip(user_route_ids, route_ids_valid) if valid]
-
-        if True not in route_ids_terminal: # all non-terminal -> get subroute display
-            return _get_subroutes(api_key=api_key, route_ids=valid_route_ids_sublist)
-
-        elif True in route_ids_terminal: # There is a terminal route -> return metadata display for terminal route
-            terminal_route_id = [route for route, terminal in zip(user_route_ids, route_ids_terminal) if terminal][0]
-            print(f"Route ID {terminal_route_id} is terminal. Displaying metadata for this dataset.\n")
-
-            return _extract_metadata(
-                api_key=api_key,
-                route_ids=valid_route_ids_sublist,
-                get_subfacet_metadata=get_subfacet_metadata,
-                facet_ids_to_view=facet_ids_to_view
-            )
-
-        else:
-            raise ValueError(f"Some weird edge case was found. Check your route IDs are valid.")
-
-    else: # All route IDs are valid or empty
-        if True not in route_ids_terminal: # No terminal routes -> display available options
-            return _get_subroutes(api_key=api_key, route_ids=user_route_ids)
-
-        elif True in route_ids_terminal: # Terminal route found, display metadata
-            terminal_route_id = user_route_ids[-1] 
-            print(f"Route ID {terminal_route_id} is terminal. Displaying metadata for this dataset.\n")
-
-            return _extract_metadata(
-                api_key=api_key,
-                route_ids=user_route_ids,
-                get_subfacet_metadata=get_subfacet_metadata,
-                facet_ids_to_view=facet_ids_to_view
-            )
-
-        else:
-            raise ValueError("Some weird edge case was found. Double check your route IDs list.")
-
-def view_eia_data(
-    api_key: str,
-    route_ids: Optional[List[str]] = None,
-    get_subfacet_metadata: bool = False,
-    facet_ids_to_view: Optional[List[str]] = None,
-    return_response: bool = False
-) -> dict | None:
-    """
-    View route and metadata information from the EIA API for a given route ID lineage.
-
-    If no route IDs are given, information on the top-level (parent) route IDs is displayed. If the
-    given route lineage is terminal, metadata for that dataset is displayed; otherwise, the available
-    subroutes are displayed so the user can narrow down to a terminal route ID.
-
-    Args:
-        api_key: The user's EIA API key as a string.
-        route_ids: List of strings of route IDs in order from highest to lowest in their lineage.
-            An empty or None route_ids list will display the top-level route IDs to start from.
-            Defaults to None.
-        get_subfacet_metadata: Whether to also retrieve and display subfacet metadata when a terminal
-            route is found. Defaults to False.
-        facet_ids_to_view: List of facet ID strings to retrieve subfacet metadata for, used only when
-            get_subfacet_metadata is True. Defaults to None.
-
-    Raises:
-        ValueError: If the given API key is invalid.
-
-    TODO: Update docstring
-    TODO: Conform func halts where I want it to: test for all edge cases
-    TODO: Need to determine what to do if user wants to see the full subfacet metadata for any given set of facets (useful for filtering). When to print samples and when to print full set? Sep func for subfacet viewing?
-    """
-    _check_valid_api_key(api_key=api_key)
-
-    if route_ids is None or route_ids == []:
-        print("No route IDs passed in. Returning information on parent route IDs to start from.\n")
-        route_ids = []
-
-    route_ids_valid, route_ids_terminal, failing_route_id = _get_valid_route_ids(api_key=api_key, route_ids=route_ids)
-
-    response = _extract_response(
-        api_key=api_key,
-        user_route_ids=route_ids,
-        route_ids_terminal=route_ids_terminal,
-        route_ids_valid=route_ids_valid,
-        failing_route_id=failing_route_id,
-        get_subfacet_metadata=get_subfacet_metadata,
-        facet_ids_to_view=facet_ids_to_view
-    )
-
-    if "subroutes" in response.keys(): # Invalid or non-terminal route path
-        display(response["subroutes"])
-
-    else:
-        _display_metadata(metadata=response)
-    
-    all_valid_routes = np.all(route_ids_valid)
-    return (response, all_valid_routes) if return_response else None
-
-def _validate_data_request_params(
-    params: dict,
-    bmr: dict
-) -> None:
-    """
-    TODO: Add docstring - make sure to explain/justify the differnece int he facet IDs lists in the validation
-    TODO: Determine if/how to add regex validations for frequency formatting
-    TODO: Determine if/hoe to add regex validations for date range string
-    TODO: Determine if an alert for out of range date range is needed
-    TODO: Determine if an alert is needed when subset and offset have edge cases
-    TODO: Determine if a verbosity level would be useful here (e.g., if offset > total rows, offset > subset)
-    """
-    # Data columns
-    if len(params["data_columns"]) < 1:
-        msg = f"There must be at least one data column to select from."
-        raise ValueError(f"{msg} Found {len(params["data_columns"])} data columns.")
-    
-    bmr_cols = bmr["base"]["data"]["data_id"].tolist()
-    for col in params["data_columns"]:
-        if col not in bmr_cols:
-            col_msg = f"Data columns {col} was not found in the available data columns for this response."
-            raise ValueError(col_msg)
-
-    # Facet IDs and Values
-    bmr_facets = bmr["base"]["facets"]["facet_id"].tolist() # total possible facets
-    if params["facets"]:
-        bmr_subfacets = {}
-        for facet_id, facet_values in bmr["facets"]["subfacets"].items(): # user's requested and valid facets
-            bmr_subfacets.update({facet_id: facet_values["subfacet_id"].tolist()})
-
-        for user_facet_id, user_facet_values in params["facets"].items():
-            if user_facet_id not in bmr_facets:
-                facet_id_msg = f"Facet ID {user_facet_id} was not found in the available facets for this response."
-                raise ValueError(facet_id_msg)
-
-            for value in user_facet_values:
-                if value not in bmr_subfacets[user_facet_id]:
-                    facet_val_msg = f"Facet value {value} was not found in the available values for facet ID {user_facet_id}."
-                    raise ValueError(facet_val_msg)
-
-    # Frequency
-    if params["freq"]:
-        bmr_freq_ids = bmr["base"]["frequency"]["frequency_id"].tolist()
-        if params["freq"] not in bmr_freq_ids:
-            msg = f'Frequency "{params["freq"]}" was not found in the available frequencies for this response.'
-            raise ValueError(msg)
-
-    # Sorting
-    if params["sort_by"]:
-        for col, dir in params["sort_by"].items():
-            if col not in bmr_cols + bmr_facets:
-                sort_col_msg = f"Column {col} not found in the available columns for this response."
-                raise ValueError(sort_col_msg)
-            
-            if dir not in ["asc", "desc"]:
-                dir_msg = f"The sorting direction for column {col} must be either 'asc' or 'desc'. Received: {dir}."
-                raise ValueError(dir_msg)
-
-    # Subset
-    if params["subset"]:
-        subset_msg = f"Subset must be a nonnetgative int."
-        try:
-            subset_int = int(params["subset"])
-            if subset_int < 0:
-                raise ValueError
-        except ValueError as e:
-            raise ValueError(f"{subset_msg}: {e}")
-        
-    # Offset
-    if params["offset"]:
-        offset_msg = f"Offset must be a nonnetgative int."
-        try:
-            offset_int = int(params["offset"])
-            if offset_int < 0:
-                raise ValueError
-        except ValueError as e:
-            raise ValueError(f"{offset_msg}: {e}")
+    _side_by_side(metadata["general"], titles=["General Info"], align="justify")
+    _side_by_side(metadata["date_ranges"], metadata["defaults"], titles=["Date Ranges", "Defaults"])
+    _side_by_side(metadata["frequency"], titles=["Frequencies"])
+    _side_by_side(metadata["data"], metadata["facets"], titles=["Data", "Facets"])
 
 def _build_base_url(route_ids: Optional[List[str]] = None, get_data: bool = False):
     """
     TODO: Add docstring
     TODO: Decide if need to expand typehinting and error handling: only apply data substr when route_ids
-    TODO: This func can be removed later by updating the view_url func: Let that func not take api key and only create str
     """
     base_url = EIA_BASE_URL
     full_route_id = "/".join(route_ids) if route_ids else ""
@@ -792,10 +283,104 @@ def _build_base_url(route_ids: Optional[List[str]] = None, get_data: bool = Fals
 
     return f"{base_url}{full_route_id}{data_substr}"
 
-def get_eia_data(
+def _retrieve_response(
     api_key: str,
-    route_ids: List[str], # not optional!
-    data_columns: List[str],
+    params: dict,
+    get_data: bool = True
+) -> pd.DataFrame:
+    """
+    TODO: Add docstring
+    TODO: Add error handling in this func
+    TODO: Extract EIA's built-in error messages for failure info
+    TODO: Decide if add a simple check for if "data" in keys when get_data = T?
+    """
+
+    base_url = _build_base_url(route_ids=params["route_ids"], get_data=get_data) # replace with dict.get()?
+    request_params = _build_data_request_params(api_key=api_key, data_params=params)
+    data_request = _make_url_request(url=base_url, params=request_params)
+
+    return data_request.json()["response"]
+
+def _batch_data_request(
+    api_key: str,
+    data_params: dict,
+    n_rows: int,
+    verbose: bool = False
+) -> pd.DataFrame:
+    """
+    TODO: Add docstring
+    """
+    if verbose: print(f"Batching data request for {n_rows} total rows...\n")
+
+    batched_data_dfs = []
+
+    n_max_rows = N_MAX_ROWS_EIA_API
+    n_batches = int(np.ceil(n_rows/n_max_rows))
+
+    n_rows_remaining = n_rows
+    for batch_num in range(n_batches):
+        if verbose: print(f"Batch {batch_num + 1} of {n_batches}")
+
+        n_subset_rows = min(n_rows_remaining, n_max_rows)
+        batch_params = {
+            "subset": n_subset_rows, # at most this
+            "offset": n_max_rows * batch_num
+        }
+
+        all_params = data_params | batch_params
+        batch_response = _retrieve_response(
+            api_key=api_key,
+            params=all_params
+        )
+        batch_data_df = pd.DataFrame(batch_response["data"])
+        batched_data_dfs.append(batch_data_df)
+
+        n_rows_remaining -= n_subset_rows
+
+    return pd.concat(batched_data_dfs, ignore_index=True) 
+
+def _fetch_data(
+    api_key: str,
+    data_params: dict,
+    batch_params: dict,
+    verbose: bool = False
+) -> pd.DataFrame:
+    """
+    TODO: Add docstring
+
+    """
+    if verbose: print("Data extraction started.")
+
+    all_params = data_params | batch_params
+    data_response = _retrieve_response(api_key=api_key, params=all_params, get_data=True)
+
+    n_rows = int(data_response["total"])
+    if n_rows == 0:
+        print("\nWARNING: The number of rows returned was 0 for the given data params.")
+
+    small_subset = False 
+    subset_n_rows = batch_params.get("subset")
+    if subset_n_rows and subset_n_rows <= N_MAX_ROWS_EIA_API:
+        small_subset = True
+
+    # Make batch decision
+    if n_rows <= N_MAX_ROWS_EIA_API or small_subset:
+        if verbose: print("No batching needed.")
+        return pd.DataFrame(data_response["data"])
+
+    n_rows_to_batch = subset_n_rows if subset_n_rows else n_rows
+    return _batch_data_request(
+        api_key=api_key,
+        data_params=data_params,
+        n_rows=n_rows_to_batch,
+        verbose=verbose
+    )
+
+def run_eia_pipeline(
+    get_data: bool, # True attempts to retireve, False implies view only
+    api_key: str,
+    route_ids: List[str],
+    data_columns: Optional[List[str]] = None,
     facet_ids_to_filter: Optional[dict] = None, # id-value pairs
     freq_filter: Optional[str] = None, # str of freq type
     start_date_filter: Optional[str] = None,
@@ -804,42 +389,33 @@ def get_eia_data(
     subset_n_rows: Optional[int] = None,
     offset_n_rows: Optional[int] = None,
     write_to_filepath: str = None,
+    file_path: str = None,
     verbose: bool = False
 ) -> pd.DataFrame | None:
     """
+    TODO: Add more basic checks at beginning?
+    TODO: Write in a way to extract EIA's built-in error messages
     TODO: Add docstring
-    TODO: Add a param for viewing the data: if F, onyl return data or raise errors, no view.
-    TODO: Rethink verbose param and if it'd be better to make it a verbosity level instead (All True print every url build)
-    TODO: Determine the best return for n_rows < MAX: initial response is okay or call _retrieve?
-    TODO: Determine if assert on route_ids is necessary: empty list default to view func's alerting behavior, good?
-    TODO: Test function and determine if a msg is needed for valid response check
-    TODO: Determine if the "subroutes in bmr" check is needed: wouldn't it fail upstream anyway if nonterminal?
-    TODO: Build better exception handling for initial response
-    TODO: Remove try-else: this should be handled int he make response request func
-    TODO: Decide if return data_df no matter what or keep as is
     """
-    # Asserts
-    # assert route_ids is not None and route_ids != [], "route_ids cannot be empty or None"
-    if write_to_filepath:
-        assert isinstance(write_to_filepath, str), f"write_to_filepath must be a str"
+    assert isinstance(get_data, bool), f"get_data must be a bool, received {type(get_data)}"
 
-    get_subfacet_metadata = facet_ids_to_filter is not None and facet_ids_to_filter != []
+    if subset_n_rows:
+        assert isinstance(subset_n_rows, int), f"subset_n_rows must be an int, received {type(subset_n_rows)}"
+    if offset_n_rows:
+        assert isinstance(offset_n_rows, int), f"offset_n_rows must be an int, received {type(offset_n_rows)}"
+    
+    if write_to_filepath and not file_path:
+        file_path_msg = f"You must set a file path to write to."
+        raise ValueError(file_path_msg)
+    
+    if data_columns == [] or data_columns is None:
+        print("WARNING: Empty data_columns results in a view-only result. get_data set to False.")
+        get_data = False
 
-    # View metadata, if possible
-    if verbose: print("Beginning view data response.")
-    base_metadata_response, all_valid_routes = view_eia_data(
-        api_key=api_key,
-        route_ids=route_ids,
-        get_subfacet_metadata=get_subfacet_metadata,
-        facet_ids_to_view=facet_ids_to_filter,
-        return_response=True
-    )
-    if verbose: print("Completed view data response.")
-
-    # Halt here if the above is invalid
-    if "subroutes" in base_metadata_response.keys() or not all_valid_routes:
-        # Print msg?
-        return 
+    # API key validation
+    if verbose: print("Validating API key.")
+    if not _check_valid_api_key(api_key=api_key):
+        return None
 
     data_params = {
         "route_ids": route_ids,
@@ -854,102 +430,35 @@ def get_eia_data(
         "subset": subset_n_rows,
         "offset": offset_n_rows
     }
-
     all_params = data_params | batch_params
-    if verbose: print("Beginning validation of data request params.")
-    _validate_data_request_params(params=all_params, bmr=base_metadata_response)
-    if verbose: print("Completed validation.")
 
-    # return base_metadata_response # temp check
+    # Make initial request
+    if verbose: print("Making initial data request now.")
+    initial_response = _retrieve_response(api_key=api_key, params=all_params, get_data=False)
 
-    if verbose: print("Beginning initial data request.")
-    initial_request_params = _build_data_request_params(api_key=api_key, data_params=all_params)
-    base_url = _build_base_url(route_ids=data_params["route_ids"], get_data=True)
-    try:
-        initial_data_request = _make_url_request(url=base_url, params=initial_request_params)
-        initial_data_response = initial_data_request.json()["response"]
-    except Exception as e:
-        print("Something went wrong. Double check your parameter values.")
-        raise e
-    
-    if verbose: print("Completed initial request. Running row and batch checks.")
-    # Row count check
-    n_rows = int(initial_data_response["total"])
-    if n_rows == 0:
-        print("\nWARNING: The number of rows returned was 0 for the given data params.")
+    # Check for terminal route IDs
+    non_terminal = "routes" in initial_response.keys()
+    if non_terminal:
+        if verbose: print("Non-terminal route IDs received. Need terminal routes to receive data.")
+        return pd.DataFrame(initial_response["routes"])
 
-    small_subset = False
-    if batch_params["subset"] is not None and int(batch_params["subset"]) <= N_MAX_ROWS_EIA_API:
-        small_subset = True
-
-    # Batch check
-    if n_rows <= N_MAX_ROWS_EIA_API or small_subset:
-        if verbose: print("No batching needed.")
-        data_df = pd.DataFrame(initial_data_response["data"])
-    else:
-        if verbose: print("Batching needed.")
-        data_df = _batch_data_request(
+    if verbose: print("Terminal route IDs received.")
+    if get_data:
+        data_df = _fetch_data(
             api_key=api_key,
-            data_params=data_params, 
-            n_rows=n_rows,
+            data_params=data_params,
+            batch_params=batch_params,
             verbose=verbose
         )
-    
-    # Write or return 
-    if verbose: print("Writing/Returning data")
-    if write_to_filepath:
-        write_dataframe_to_csv(df=data_df, file_path=write_to_filepath)
-    else:
-        return data_df
 
-def _retrieve_data(
-    api_key: str,
-    params: dict,
-) -> pd.DataFrame:
-    """
-    TODO: Add docstring
-    TODO: Generalize to be a "retrieve_response" func that does not return a pd df
-    TODO: Determine if checks/alerts needed for size of data
-    """
-
-    base_url = _build_base_url(route_ids=params["route_ids"], get_data=True)
-    request_params = _build_data_request_params(api_key=api_key, data_params=params)
-
-    data_request = _make_url_request(url=base_url, params=request_params)
-    data_response = data_request.json()["response"]
-
-    return pd.DataFrame(data_response["data"])
-
-def _batch_data_request(
-    api_key: str,
-    data_params: dict,
-    n_rows: int,
-    verbose: bool = False
-) -> pd.DataFrame:
-    """
-    TODO: Add docstring
-    TODO: Update to receive a response object and convert to pd df here
-    """
-    if verbose: print(f"Batching data request for {n_rows} total rows...\n")
-
-    batched_data_dfs = []
-
-    n_max_rows = N_MAX_ROWS_EIA_API
-    n_batches = int(np.ceil(n_rows/n_max_rows))
-
-    for batch_num in range(n_batches):
-        if verbose: print(f"Batch {batch_num + 1} of {n_batches}")
-
-        batch_params = {
-            "subset": n_max_rows, # at most this
-            "offset": n_max_rows * batch_num
-        }
-
-        all_params = data_params | batch_params
-        batch_data_df = _retrieve_data(
-            api_key=api_key,
-            params=all_params
-        )
-        batched_data_dfs.append(batch_data_df)
-
-    return pd.concat(batched_data_dfs, ignore_index=True) 
+        # Write or return
+        if verbose: print("Writing/Returning data.")
+        if write_to_filepath:
+            write_dataframe_to_csv(df=data_df, file_path=file_path)
+        else:
+            return data_df
+        
+    else: # View-only
+        if verbose: print("Extracting and displaying metadata.")
+        response_metadata = _extract_metadata(response=initial_response, route_ids=route_ids)
+        _display_metadata(metadata=response_metadata)
