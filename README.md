@@ -33,4 +33,4 @@ causal-inference/
 
 The EIA pipeline here is a simplified version. The full-featured build is in the separate [eia-data-ingestion](https://github.com/jadonc121/eia-data-ingestion) repo.
 
-Working production calls for regenerating raw data live in `notebooks/examples/` (e.g. `eia_production_ingestion.ipynb`).
+Working calls for regenerating each raw dataset (FRED, NOAA, EIA; CAMPD in progress) are in [notebooks/examples/run_data_ingestion_pipelines.ipynb](notebooks/examples/run_data_ingestion_pipelines.ipynb).
