@@ -22,3 +22,15 @@ causal-inference/
 └── tests/
     └── unit/                     <-- (Unit tests)
 ```
+
+# Data Sources
+| Source | Module | Status |
+|---|---|---|
+| [FRED](https://fred.stlouisfed.org/docs/api/fred/) (economic covariates) | `src/ingestion/fred_api_ingestion.py` | Done |
+| [NOAA CPC](https://ftp.cpc.ncep.noaa.gov/htdocs/degree_days/weighted/) (heating/cooling degree days) | `src/ingestion/noaa_file_ingestion.py` | Nearly done |
+| [EIA](https://www.eia.gov/opendata/documentation.php) (energy generation, natural gas prices) | `src/ingestion/eia_api_ingestion.py` | Done (simplified pipeline) |
+| [EPA CAMPD](https://www.epa.gov/power-sector/cam-api-portal) (carbon emissions) | `src/ingestion/campd_api_ingestion.py` | Not started |
+
+The EIA pipeline here is a simplified version. The full-featured build is in the separate [eia-data-ingestion](https://github.com/jadonc121/eia-data-ingestion) repo.
+
+Working production calls for regenerating raw data live in `notebooks/examples/` (e.g. `eia_production_ingestion.ipynb`).
