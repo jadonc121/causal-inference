@@ -2,8 +2,8 @@ import pandas as pd
 import numpy as np
 import requests
 
-from IPython.display import HTML
-from typing import Optional, List, Tuple
+from IPython.display import HTML, display
+from typing import Optional, List, Any
 from src.ingestion.common import write_dataframe_to_csv
 
 ## CONSTANTS
@@ -12,25 +12,26 @@ EIA_BASE_URL = "https://api.eia.gov/v2/"
 
 N_MAX_ROWS_EIA_API = 5000
 
-## FUNCTIONS
+## REQUEST HANDLERS
+
 def _make_url_request(
     url: str,
-    request_params: dict = None,
-    headers: dict = None
-):
+    request_params: Optional[dict] = None,
+    headers: Optional[dict] = None
+) -> requests.Response:
     """
     Make a request to retrieve a URL response from the given url.
 
+    Prints a message if the status code is not 200, but does not raise. Callers are expected to
+    check the response body for errors, e.g., with _check_response_error.
+
     Args:
         url: String of URL to make the request to.
+        request_params: Dict of query-string params to send with the request. Defaults to None.
+        headers: Dict of HTTP headers to send with the request. Defaults to None.
 
     Returns:
-        The raw response object, if the given URL returns a status code of 200.
-
-    Raises:
-        ValueError: If the given URL returns a status code other than 200 (invalid request).
-
-    TODO: Update docstring
+        The raw response object, regardless of status code.
     """
     response = requests.get(url=url, params=request_params, headers=headers)
     status_code = response.status_code
@@ -42,7 +43,15 @@ def _make_url_request(
 
 def _check_response_error(raw_response: requests.Response) -> None:
     """
-    TODO: Add docstring
+    Raise an error if the given EIA API response contains an error.
+
+    Args:
+        raw_response: The raw response object returned by the EIA API.
+
+    Raises:
+        ValueError: If the response JSON has an "error" key, with the error code and message
+            when available.
+
     TODO: Determine if possible for multiple errors and how to generalize
     """
     response = raw_response.json()
@@ -57,47 +66,64 @@ def _check_response_error(raw_response: requests.Response) -> None:
 
         raise ValueError(failure_msg)
 
-def _check_valid_api_key(api_key: str):
+def _check_valid_api_key(api_key: str) -> None:
     """
-    Check if the given EIA API key is valid.
+    Check if the given EIA API key is valid by making a request to the EIA API base URL.
 
     Args:
         api_key: The user's EIA API key as a string.
 
-    Returns:
-        Boolean representing if the API key is valid or not.
-
     Raises:
-        ValueError: If the response object's status code is not 200 (invalid request).
-
-    TODO: Determine what to display for success/fail: prints, raise exception, return False, etc.
-    TODO: Add specific exception handling
-    TODO: Determine if a different request method is better instead of retrieving entire response, e.g., not requests.get
+        ValueError: If the API response contains an error, e.g., for an invalid API key.
     """
 
     raw_response = _make_url_request(url=EIA_BASE_URL, request_params={"api_key": api_key})
     _check_response_error(raw_response=raw_response)
 
+def _build_base_url(route_ids: Optional[List[str]] = None, get_data: bool = False) -> str:
+    """
+    Build the EIA API URL for the given route IDs.
+
+    Args:
+        route_ids: List of strings of route IDs in order from highest to lowest in their lineage.
+            Defaults to None, which gives the base API URL.
+        get_data: Whether to point to the route's data endpoint. Only applied when route_ids is
+            given. Defaults to False.
+
+    Returns:
+        The URL as a string.
+    """
+    base_url = EIA_BASE_URL
+    full_route_id = "/".join(route_ids) if route_ids else ""
+    data_substr = "/data" if get_data and route_ids else ""
+
+    return f"{base_url}{full_route_id}{data_substr}"
+
 def _build_request_params(
     api_key: str, 
-    query_params: dict
+    query_params: dict[str, Any]
 ) -> dict:
     """
-    Accepts params dicts from get_data func if validations pass
-    Passes request params to make_request
+    Translate the given query params into the request params expected by the EIA API.
 
-    Datatypes from data_params:
-    route_ids: List[str],
-    data_columns: List[str],
-    facets: dict[facet_id: List[facet_vals]]
-    freq: str of freq format
-    start_date: format str
-    end_date: format str
-    sort_by: dict: col_name: direction
-    subset: int
-    offset: int
+    Settings in query_params with no value are left out of the request params.
 
-    TODO: Add docstring
+    Args:
+        api_key: The user's EIA API key as a string.
+        query_params: Dict of data request settings, with the keys:
+            route_ids: List of strings of route IDs.
+            data_columns: List of strings of data columns to retrieve.
+            facets: Dict of facet IDs to lists of facet values to filter on.
+            freq: String of the frequency to filter on.
+            start_date: String of the start date to filter on.
+            end_date: String of the end date to filter on.
+            sort_by: Dict of column names to sort directions, in order of sort priority.
+            subset: Maximum number of rows to return.
+            offset: Number of rows to skip.
+
+    Returns:
+        Dict of request params keyed by the EIA API's query-string names, e.g., "data[]" and
+        "frequency".
     """
 
     data_cols_params = {"data[]": query_params.get("data_columns")}
@@ -138,6 +164,133 @@ def _build_request_params(
 
     return request_params
 
+def _retrieve_response(
+    api_key: str,
+    query_params: dict[str, Any],
+    get_data: bool = True
+) -> dict:
+    """
+    Make a request to the EIA API and return the "response" portion of its JSON body.
+
+    Args:
+        api_key: The user's EIA API key as a string.
+        query_params: Dict of data request settings, including "route_ids", as accepted by
+            _build_request_params.
+        get_data: Whether to request the route's data endpoint instead of its metadata.
+            Defaults to True.
+
+    Returns:
+        The "response" dict from the API's JSON body.
+
+    Raises:
+        ValueError: If the API response contains an error.
+    """
+
+    base_url = _build_base_url(route_ids=query_params["route_ids"], get_data=get_data) # replace with dict.get()?
+    request_params = _build_request_params(api_key=api_key, query_params=query_params)
+    
+    raw_response = _make_url_request(url=base_url, request_params=request_params)
+    _check_response_error(raw_response=raw_response)
+
+    return raw_response.json()["response"]
+
+## DATA RETRIEVAL
+
+def _batch_data_request(
+    api_key: str,
+    data_params: dict[str, Any],
+    n_rows: int,
+    verbose: bool = False
+) -> pd.DataFrame:
+    """
+    Retrieve data in batches of at most N_MAX_ROWS_EIA_API rows and combine them into one dataframe.
+
+    Args:
+        api_key: The user's EIA API key as a string.
+        data_params: Dict of route and filter settings applied to every batch.
+        n_rows: Total number of rows to retrieve across all batches.
+        verbose: Whether to print batch progress. Defaults to False.
+
+    Returns:
+        Dataframe of all batches combined, with a reset index.
+    """
+    if verbose: print(f"Batching data request for {n_rows} total rows...\n")
+
+    batched_data_dfs = []
+
+    n_max_rows = N_MAX_ROWS_EIA_API
+    n_batches = int(np.ceil(n_rows/n_max_rows))
+
+    n_rows_remaining = n_rows
+    for batch_num in range(n_batches):
+        if verbose: print(f"Batch {batch_num + 1} of {n_batches}")
+
+        n_subset_rows = min(n_rows_remaining, n_max_rows)
+        batch_params = {
+            "subset": n_subset_rows, # at most this
+            "offset": n_max_rows * batch_num
+        }
+
+        all_params = data_params | batch_params
+        batch_response = _retrieve_response(api_key=api_key, query_params=all_params)
+        batch_data_df = pd.DataFrame(batch_response["data"])
+        batched_data_dfs.append(batch_data_df)
+
+        n_rows_remaining -= n_subset_rows
+
+    return pd.concat(batched_data_dfs, ignore_index=True) 
+
+def _fetch_data(
+    api_key: str,
+    data_params: dict[str, Any],
+    batch_params: dict[str, Optional[int]],
+    verbose: bool = False
+) -> pd.DataFrame:
+    """
+    Retrieve data for the given settings, batching the requests when over the API's row limit.
+
+    Makes an initial request to get the total row count. Batching is skipped when the total rows
+    or the requested subset is within N_MAX_ROWS_EIA_API.
+
+    Args:
+        api_key: The user's EIA API key as a string.
+        data_params: Dict of route and filter settings.
+        batch_params: Dict with "subset" (maximum number of rows to return) and "offset" (number
+            of rows to skip), whose values may be None.
+        verbose: Whether to print progress. Defaults to False.
+
+    Returns:
+        Dataframe of the retrieved data. Empty, with a printed warning, if no rows are found.
+    """
+    if verbose: print("Data extraction started.")
+
+    all_params = data_params | batch_params
+    data_response = _retrieve_response(api_key=api_key, query_params=all_params, get_data=True)
+
+    n_rows = int(data_response["total"])
+    if n_rows == 0:
+        print("\nWARNING: The number of rows returned was 0 for the given data params.")
+
+    small_subset = False 
+    subset_n_rows = batch_params.get("subset")
+    if subset_n_rows and subset_n_rows <= N_MAX_ROWS_EIA_API:
+        small_subset = True
+
+    # Make batch decision
+    if n_rows <= N_MAX_ROWS_EIA_API or small_subset:
+        if verbose: print("No batching needed.")
+        return pd.DataFrame(data_response["data"])
+
+    n_rows_to_batch = subset_n_rows if subset_n_rows else n_rows
+    return _batch_data_request(
+        api_key=api_key,
+        data_params=data_params,
+        n_rows=n_rows_to_batch,
+        verbose=verbose
+    )
+
+## DISPLAY
+
 def _build_route_lineage(raw_route_ids: List[str]) -> str:
     """
     Create a string representation of the route IDs as a simple DAG.
@@ -160,8 +313,15 @@ def _extract_metadata(
     route_ids: List[str]
 ) -> dict:
     """
-    Retrieve and format base metadata for a terminal route, optionally with subfacet metadata.
-    TODO: Add docstring
+    Format base metadata for a terminal route into a dict of dataframes.
+
+    Args:
+        response: The "response" dict returned by the EIA API for a terminal route.
+        route_ids: List of strings of route IDs in order from highest to lowest in their lineage.
+
+    Returns:
+        Dict of metadata dataframes with keys "general", "date_ranges", "defaults", "frequency",
+        "facets", and "data".
     """
 
     route_desc = response.get("description").replace("\r\n", " ")
@@ -208,16 +368,18 @@ def _extract_metadata(
 
     return metadata_dfs
 
-def _side_by_side(*dfs, titles: List[str], align: str = "right"):
+def _side_by_side(*dfs: pd.DataFrame, titles: List[str], align: str = "right") -> None:
     """
     Format and display a given list of dataframes to be side by side using HTML with title headers.
 
     Args:
         *dfs: List of pandas dataframes
         titles: List of strings for the given dataframes.
+        align: Text alignment of the table cells, one of "left", "right", "center", or "justify".
+            Defaults to "right".
 
     Raises:
-        ValueError: If the length of dfs and titles mismatch.
+        AssertionError: If the length of dfs and titles mismatch, or if align is not an allowed value.
     """
     length_mismatch_assert_msg = (
         f"dfs and titles must be of the same length. "
@@ -247,9 +409,10 @@ def _side_by_side(*dfs, titles: List[str], align: str = "right"):
 
 def _display_metadata(metadata: dict) -> None:
     """
-    Display formatted base and facet metadata for a route, side by side, in sections.
+    Display formatted metadata for a route, side by side, in sections.
 
-    TODO: Add docstring
+    Args:
+        metadata: Dict of metadata dataframes as returned by _extract_metadata.
     """
 
     spacer = "-"*25
@@ -260,124 +423,57 @@ def _display_metadata(metadata: dict) -> None:
     _side_by_side(metadata["frequency"], titles=["Frequencies"])
     _side_by_side(metadata["data"], metadata["facets"], titles=["Data", "Facets"])
 
-def _build_base_url(route_ids: Optional[List[str]] = None, get_data: bool = False):
-    """
-    TODO: Add docstring
-    """
-    base_url = EIA_BASE_URL
-    full_route_id = "/".join(route_ids) if route_ids else ""
-    data_substr = "/data" if get_data and route_ids else ""
-
-    return f"{base_url}{full_route_id}{data_substr}"
-
-def _retrieve_response(
-    api_key: str,
-    query_params: dict,
-    get_data: bool = True
-) -> dict:
-    """
-    TODO: Add docstring
-    """
-
-    base_url = _build_base_url(route_ids=query_params["route_ids"], get_data=get_data) # replace with dict.get()?
-    request_params = _build_request_params(api_key=api_key, query_params=query_params)
-    
-    raw_response = _make_url_request(url=base_url, request_params=request_params)
-    _check_response_error(raw_response=raw_response)
-
-    return raw_response.json()["response"]
-
-def _batch_data_request(
-    api_key: str,
-    data_params: dict,
-    n_rows: int,
-    verbose: bool = False
-) -> pd.DataFrame:
-    """
-    TODO: Add docstring
-    """
-    if verbose: print(f"Batching data request for {n_rows} total rows...\n")
-
-    batched_data_dfs = []
-
-    n_max_rows = N_MAX_ROWS_EIA_API
-    n_batches = int(np.ceil(n_rows/n_max_rows))
-
-    n_rows_remaining = n_rows
-    for batch_num in range(n_batches):
-        if verbose: print(f"Batch {batch_num + 1} of {n_batches}")
-
-        n_subset_rows = min(n_rows_remaining, n_max_rows)
-        batch_params = {
-            "subset": n_subset_rows, # at most this
-            "offset": n_max_rows * batch_num
-        }
-
-        all_params = data_params | batch_params
-        batch_response = _retrieve_response(api_key=api_key, query_params=all_params)
-        batch_data_df = pd.DataFrame(batch_response["data"])
-        batched_data_dfs.append(batch_data_df)
-
-        n_rows_remaining -= n_subset_rows
-
-    return pd.concat(batched_data_dfs, ignore_index=True) 
-
-def _fetch_data(
-    api_key: str,
-    data_params: dict,
-    batch_params: dict,
-    verbose: bool = False
-) -> pd.DataFrame:
-    """
-    TODO: Add docstring
-
-    """
-    if verbose: print("Data extraction started.")
-
-    all_params = data_params | batch_params
-    data_response = _retrieve_response(api_key=api_key, query_params=all_params, get_data=True)
-
-    n_rows = int(data_response["total"])
-    if n_rows == 0:
-        print("\nWARNING: The number of rows returned was 0 for the given data params.")
-
-    small_subset = False 
-    subset_n_rows = batch_params.get("subset")
-    if subset_n_rows and subset_n_rows <= N_MAX_ROWS_EIA_API:
-        small_subset = True
-
-    # Make batch decision
-    if n_rows <= N_MAX_ROWS_EIA_API or small_subset:
-        if verbose: print("No batching needed.")
-        return pd.DataFrame(data_response["data"])
-
-    n_rows_to_batch = subset_n_rows if subset_n_rows else n_rows
-    return _batch_data_request(
-        api_key=api_key,
-        data_params=data_params,
-        n_rows=n_rows_to_batch,
-        verbose=verbose
-    )
+## MAIN
 
 def run_eia_pipeline(
-    get_data: bool, # True attempts to retireve, False implies view only
+    get_data: bool,
     api_key: str,
     route_ids: List[str],
     data_columns: Optional[List[str]] = None,
-    facet_ids_to_filter: Optional[dict] = None, # id-value pairs
-    freq_filter: Optional[str] = None, # str of freq type
+    facet_ids_to_filter: Optional[dict[str, List[str]]] = None,
+    freq_filter: Optional[str] = None,
     start_date_filter: Optional[str] = None,
     end_date_filter: Optional[str] = None,
-    sort_by: Optional[dict] = None, # facet_id : facet value
+    sort_by: Optional[dict[str, str]] = None,
     subset_n_rows: Optional[int] = None,
     offset_n_rows: Optional[int] = None,
-    write_to_filepath: str = None,
+    write_to_filepath: bool = None,
     file_path: str = None,
     verbose: bool = False
 ) -> pd.DataFrame | None:
     """
-    TODO: Add more basic checks at beginning?
-    TODO: Add docstring
+    Run the EIA pipeline: validate the API key, then retrieve data for a terminal route or
+    display its metadata.
+
+    If route_ids are non-terminal, the child routes are returned instead. An empty or missing
+    data_columns forces a view-only result, i.e., get_data is set to False.
+
+    Args:
+        get_data: True attempts to retrieve data, False implies view only.
+        api_key: The user's EIA API key as a string.
+        route_ids: List of strings of route IDs in order from highest to lowest in their lineage.
+        data_columns: List of strings of data columns to retrieve. Defaults to None.
+        facet_ids_to_filter: Dict of facet IDs to the values to filter on. Defaults to None.
+        freq_filter: String of the frequency to filter on. Defaults to None.
+        start_date_filter: String of the start date to filter on. Defaults to None.
+        end_date_filter: String of the end date to filter on. Defaults to None.
+        sort_by: Dict of column names to sort directions, in order of sort priority. Defaults to
+            None.
+        subset_n_rows: Maximum number of rows to return. Defaults to None.
+        offset_n_rows: Number of rows to skip. Defaults to None.
+        write_to_filepath: Whether to write the data to a CSV at file_path instead of returning
+            it. Defaults to None.
+        file_path: Path of the CSV to write to. Required when write_to_filepath is set. Defaults
+            to None.
+        verbose: Whether to print progress. Defaults to False.
+
+    Returns:
+        A dataframe of child routes if route_ids are non-terminal, or a dataframe of the data if
+        retrieved and not written to file. None if the data is written to file or in view-only mode.
+
+    Raises:
+        ValueError: If write_to_filepath is set without a file_path, or if the API returns an error.
+        AssertionError: If get_data is not a bool, or subset_n_rows or offset_n_rows is not an int.
     """
     # Checks and validations
     assert isinstance(get_data, bool), f"get_data must be a bool, received {type(get_data)}"
