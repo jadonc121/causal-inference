@@ -13,72 +13,9 @@ EIA_BASE_URL = "https://api.eia.gov/v2/"
 N_MAX_ROWS_EIA_API = 5000
 
 ## FUNCTIONS
-def _build_data_request_params(
-    api_key: str, 
-    data_params: dict
-) -> dict:
-    """
-    Accepts params dicts from get_data func if validations pass
-    Passes request params to make_request
-
-    Datatypes from data_params:
-    route_ids: List[str],
-    data_columns: List[str],
-    facets: dict[facet_id: List[facet_vals]]
-    freq: str of freq format
-    start_date: format str
-    end_date: format str
-    sort_by: dict: col_name: direction
-    subset: int
-    offset: int
-
-    TODO: Make sure the data_params arg has the right data types upstream: "facets"
-    TODO: Test func
-    TODO: Add docstring
-    TODO: Rename "data_params" arg to "params"
-    """
-
-    data_cols_params = {"data[]": data_params.get("data_columns")}
-
-    facet_params = {}
-    if data_params.get("facets"):
-        for facet_id, facet_values in data_params["facets"].items():
-            facet_params.update({f"facets[{facet_id}][]": facet_values})
-
-    freq_params = {}
-    if data_params.get("freq"):
-        freq_params.update({"frequency": data_params["freq"]})
-    
-    date_range_params = {}
-    if data_params.get("start_date"):
-        date_range_params.update({"start": data_params["start_date"]})
-
-    if data_params.get("end_date"):
-        date_range_params.update({"end": data_params["end_date"]})
-
-    sort_by_params = {}
-    if data_params.get("sort_by"):
-        for pref, (col_name, direction) in enumerate(data_params["sort_by"].items()):
-            sort_by_params.update({f"sort[{pref}][column]": col_name})
-            sort_by_params.update({f"sort[{pref}][direction]": direction})
-
-    subset_params = {}
-    if data_params.get("subset"):
-        subset_params.update({"length": data_params["subset"]})
-
-    offset_params = {}
-    if data_params.get("offset"):
-        offset_params.update({"offset": data_params["offset"]})
-
-    data_request_params = {"api_key": api_key}
-    data_request_params |= data_cols_params | facet_params | freq_params | date_range_params
-    data_request_params |= sort_by_params | subset_params | offset_params
-
-    return data_request_params
-
 def _make_url_request(
     url: str,
-    params: dict = None,
+    request_params: dict = None,
     headers: dict = None
 ):
     """
@@ -93,18 +30,32 @@ def _make_url_request(
     Raises:
         ValueError: If the given URL returns a status code other than 200 (invalid request).
 
-    TODO: Determine if error handling is in right place: wrap in try-else?
-    TODO: Update with correct exception type
-    TODO: Out of scope, but consider making this function a common.py one since it is agnostic to any pipeline.
+    TODO: Update docstring
     """
-    response = requests.get(url=url, params=params, headers=headers)
+    response = requests.get(url=url, params=request_params, headers=headers)
     status_code = response.status_code
+    
+    if status_code != 200:
+        print(f"Failed request with status code {status_code} for given URL and params.\n")
 
-    if status_code == 200:
-        return response
-    else:
-        url_without_api_key = url.replace(params["api_key"], "...") # make sure params["api_key"] wont fail
-        raise ValueError(f"Failed request with status code {status_code} for given url: {url_without_api_key}")
+    return response
+
+def _check_response_error(raw_response: requests.Response) -> None:
+    """
+    TODO: Add docstring
+    TODO: Determine if possible for multiple errors and how to generalize
+    """
+    response = raw_response.json()
+
+    if "error" in response.keys():
+        if isinstance(response["error"], dict):
+            error_code = response["error"].get("code")
+            error_msg = response["error"].get("message")
+            failure_msg = f"Error Code: {error_code} | {error_msg}" 
+        else: # Unknown error
+            failure_msg = f"An unknown error occurred:\nError Code: {response["error"]}"
+
+        raise ValueError(failure_msg)
 
 def _check_valid_api_key(api_key: str):
     """
@@ -124,12 +75,68 @@ def _check_valid_api_key(api_key: str):
     TODO: Determine if a different request method is better instead of retrieving entire response, e.g., not requests.get
     """
 
-    try:
-        response = _make_url_request(url=EIA_BASE_URL, params={"api_key": api_key})
-        return response.status_code == 200
-    except ValueError as e:
-        # raise ValueError(f"Something went wrong! Check your EIA API key.\nReceived error: {e}")
-        print(f"Something went wrong! Check your API key is valid.\n\nReceived error:\n{e}")
+    raw_response = _make_url_request(url=EIA_BASE_URL, request_params={"api_key": api_key})
+    _check_response_error(raw_response=raw_response)
+
+def _build_request_params(
+    api_key: str, 
+    query_params: dict
+) -> dict:
+    """
+    Accepts params dicts from get_data func if validations pass
+    Passes request params to make_request
+
+    Datatypes from data_params:
+    route_ids: List[str],
+    data_columns: List[str],
+    facets: dict[facet_id: List[facet_vals]]
+    freq: str of freq format
+    start_date: format str
+    end_date: format str
+    sort_by: dict: col_name: direction
+    subset: int
+    offset: int
+
+    TODO: Add docstring
+    """
+
+    data_cols_params = {"data[]": query_params.get("data_columns")}
+
+    facet_params = {}
+    if query_params.get("facets"):
+        for facet_id, facet_values in query_params["facets"].items():
+            facet_params.update({f"facets[{facet_id}][]": facet_values})
+
+    freq_params = {}
+    if query_params.get("freq"):
+        freq_params.update({"frequency": query_params["freq"]})
+    
+    date_range_params = {}
+    if query_params.get("start_date"):
+        date_range_params.update({"start": query_params["start_date"]})
+
+    if query_params.get("end_date"):
+        date_range_params.update({"end": query_params["end_date"]})
+
+    sort_by_params = {}
+    if query_params.get("sort_by"):
+        for pref, (col_name, direction) in enumerate(query_params["sort_by"].items()):
+            sort_by_params.update({f"sort[{pref}][column]": col_name})
+            sort_by_params.update({f"sort[{pref}][direction]": direction})
+
+    subset_params = {}
+    if query_params.get("subset"):
+        subset_params.update({"length": query_params["subset"]})
+
+    offset_params = {}
+    if query_params.get("offset"):
+        offset_params.update({"offset": query_params["offset"]})
+
+    request_params = {"api_key": api_key}
+    request_params |= data_cols_params | facet_params | freq_params | date_range_params
+    request_params |= sort_by_params | subset_params | offset_params
+
+    return request_params
 
 def _build_route_lineage(raw_route_ids: List[str]) -> str:
     """
@@ -154,21 +161,7 @@ def _extract_metadata(
 ) -> dict:
     """
     Retrieve and format base metadata for a terminal route, optionally with subfacet metadata.
-
-    Args:
-        api_key: The user's EIA API key as a string.
-        route_ids: List of strings of route IDs in order from highest to lowest in their lineage,
-            for a terminal route.
-        get_subfacet_metadata: Whether to also retrieve subfacet metadata for the route's facets.
-            Defaults to False.
-        facet_ids_to_view: List of facet ID strings to retrieve subfacet metadata for, used only
-            when get_subfacet_metadata is True. An empty list or None will retrieve metadata for
-            all available facets. Defaults to None.
-
-    Returns:
-        Dict with keys "base" (a dict of base metadata dataframes: "general", "date_ranges",
-        "defaults", "frequency", "facets", and "data") and "facets" (the dict returned by
-        _extract_facet_metadata when get_subfacet_metadata is True, else None).
+    TODO: Add docstring
     """
 
     route_desc = response.get("description").replace("\r\n", " ")
@@ -256,12 +249,7 @@ def _display_metadata(metadata: dict) -> None:
     """
     Display formatted base and facet metadata for a route, side by side, in sections.
 
-    Args:
-        metadata: Dict as returned by _extract_metadata, with keys "base" (a dict of metadata
-            dataframes) and "facets" (the dict returned by _extract_facet_metadata, or None if
-            subfacet metadata was not requested).
-
-    TODO: Explore best align values for each?
+    TODO: Add docstring
     """
 
     spacer = "-"*25
@@ -275,7 +263,6 @@ def _display_metadata(metadata: dict) -> None:
 def _build_base_url(route_ids: Optional[List[str]] = None, get_data: bool = False):
     """
     TODO: Add docstring
-    TODO: Decide if need to expand typehinting and error handling: only apply data substr when route_ids
     """
     base_url = EIA_BASE_URL
     full_route_id = "/".join(route_ids) if route_ids else ""
@@ -285,21 +272,20 @@ def _build_base_url(route_ids: Optional[List[str]] = None, get_data: bool = Fals
 
 def _retrieve_response(
     api_key: str,
-    params: dict,
+    query_params: dict,
     get_data: bool = True
-) -> pd.DataFrame:
+) -> dict:
     """
     TODO: Add docstring
-    TODO: Add error handling in this func
-    TODO: Extract EIA's built-in error messages for failure info
-    TODO: Decide if add a simple check for if "data" in keys when get_data = T?
     """
 
-    base_url = _build_base_url(route_ids=params["route_ids"], get_data=get_data) # replace with dict.get()?
-    request_params = _build_data_request_params(api_key=api_key, data_params=params)
-    data_request = _make_url_request(url=base_url, params=request_params)
+    base_url = _build_base_url(route_ids=query_params["route_ids"], get_data=get_data) # replace with dict.get()?
+    request_params = _build_request_params(api_key=api_key, query_params=query_params)
+    
+    raw_response = _make_url_request(url=base_url, request_params=request_params)
+    _check_response_error(raw_response=raw_response)
 
-    return data_request.json()["response"]
+    return raw_response.json()["response"]
 
 def _batch_data_request(
     api_key: str,
@@ -328,10 +314,7 @@ def _batch_data_request(
         }
 
         all_params = data_params | batch_params
-        batch_response = _retrieve_response(
-            api_key=api_key,
-            params=all_params
-        )
+        batch_response = _retrieve_response(api_key=api_key, query_params=all_params)
         batch_data_df = pd.DataFrame(batch_response["data"])
         batched_data_dfs.append(batch_data_df)
 
@@ -352,7 +335,7 @@ def _fetch_data(
     if verbose: print("Data extraction started.")
 
     all_params = data_params | batch_params
-    data_response = _retrieve_response(api_key=api_key, params=all_params, get_data=True)
+    data_response = _retrieve_response(api_key=api_key, query_params=all_params, get_data=True)
 
     n_rows = int(data_response["total"])
     if n_rows == 0:
@@ -394,9 +377,9 @@ def run_eia_pipeline(
 ) -> pd.DataFrame | None:
     """
     TODO: Add more basic checks at beginning?
-    TODO: Write in a way to extract EIA's built-in error messages
     TODO: Add docstring
     """
+    # Checks and validations
     assert isinstance(get_data, bool), f"get_data must be a bool, received {type(get_data)}"
 
     if subset_n_rows:
@@ -412,10 +395,8 @@ def run_eia_pipeline(
         print("WARNING: Empty data_columns results in a view-only result. get_data set to False.")
         get_data = False
 
-    # API key validation
     if verbose: print("Validating API key.")
-    if not _check_valid_api_key(api_key=api_key):
-        return None
+    _check_valid_api_key(api_key=api_key)
 
     data_params = {
         "route_ids": route_ids,
@@ -434,15 +415,15 @@ def run_eia_pipeline(
 
     # Make initial request
     if verbose: print("Making initial data request now.")
-    initial_response = _retrieve_response(api_key=api_key, params=all_params, get_data=False)
+    initial_response = _retrieve_response(api_key=api_key, query_params=all_params, get_data=False)
 
     # Check for terminal route IDs
     non_terminal = "routes" in initial_response.keys()
     if non_terminal:
         if verbose: print("Non-terminal route IDs received. Need terminal routes to receive data.")
         return pd.DataFrame(initial_response["routes"])
-
     if verbose: print("Terminal route IDs received.")
+
     if get_data:
         data_df = _fetch_data(
             api_key=api_key,
