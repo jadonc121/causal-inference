@@ -268,6 +268,7 @@ def _fetch_data(
     data_response = _retrieve_response(api_key=api_key, query_params=all_params, get_data=True)
 
     n_rows = int(data_response["total"])
+    print(f"This dataset contains a total row count of {n_rows} rows.")
     if n_rows == 0:
         print("\nWARNING: The number of rows returned was 0 for the given data params.")
 
@@ -487,7 +488,7 @@ def run_eia_pipeline(
         file_path_msg = f"You must set a file path to write to."
         raise ValueError(file_path_msg)
     
-    if data_columns == [] or data_columns is None:
+    if (data_columns == [] or data_columns is None) and get_data != False:
         print("WARNING: Empty data_columns results in a view-only result. get_data set to False.")
         get_data = False
 
