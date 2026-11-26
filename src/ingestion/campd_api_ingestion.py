@@ -1,14 +1,17 @@
 # Imports
+import time
+import numpy as np
 import pandas as pd
 import requests
 
 from typing import Optional, List, Any
-
+from src.config.constants import US_STATE_ABBREVS, US_STATE_NAMES
 from src.ingestion.common import write_dataframe_to_csv
 
 
 ## CONSTANTS
 CAM_BASE_URL = "https://api.epa.gov/easey/streaming-services/"
+RATE_LIMIT_PAUSE_AMOUNT = 10 # seconds
 
 # REQUEST HANDLERS
 
@@ -60,19 +63,20 @@ def _check_response_error(raw_response: requests.Response) -> None:
                     failure_msg += f"Failure message: {msg}\n"
             else: # str instance
                 failure_msg += f"Failure message: {response["message"]}"
-
-        # print(response) # testing only
+        
         raise ValueError(failure_msg)
     
-def _retrieve_response(
-    route_path: str,
-    request_params: dict[str, Any]
-) -> dict:
+def _retrieve_response(request_params: dict[str, Any]) -> List[dict[str, Any]]:
     """
     TODO: Add docstring
     """
     if not request_params.get("api_key"):
         raise ValueError("No API key was found in the request params.")
+    
+    if not request_params.get("route_path"):
+        raise ValueError("No route path was provided.")
+    
+    route_path = request_params.get("route_path")
 
     cam_base_url = CAM_BASE_URL
     cam_route_url = cam_base_url + route_path
@@ -83,8 +87,54 @@ def _retrieve_response(
 
     return raw_response.json()
 
-## 
+## DATA RETRIEVAL
 
+def _get_rowwise_response(
+    row: pd.Series,
+    request_params: dict[str, Any]
+) -> List[dict[str, Any]]:
+    """
+    TODO: Add docstring
+    """
+
+    request_params.update({"year": row["year"], "month": row["month"]})
+    row_response = _retrieve_response(
+        request_params=request_params
+    )
+    time.sleep(RATE_LIMIT_PAUSE_AMOUNT)
+
+    return row_response
+
+def _fetch_data(
+    request_params: dict[str, Any],
+    years: List[int], 
+    months: Optional[List[int]] = None,
+    verbose: bool = False
+) -> pd.DataFrame: 
+    """
+    TODO: Add docstring
+    TODO: Update to parallelized logic
+    """
+
+    # Create grid of years x months
+    response_grid = pd.DataFrame([
+        [year, month, None] for year in years for month in months],
+        columns = ["year", "month", "response"]
+    )
+
+    # Fill grid with responses
+    if verbose: print(f"Fetching data over {len(response_grid)} requests.")
+    response_grid["response"] = response_grid.apply(
+        _get_rowwise_response, 
+        axis=1,
+        args=(request_params,)
+    )
+
+    all_responses = []
+    for response in response_grid["response"]:
+        all_responses += response
+
+    return pd.DataFrame(all_responses).rename(columns={"stateCode": "state"})
 
 ## MAIN
 
@@ -100,7 +150,61 @@ def run_campd_pipeline(
 ) -> pd.DataFrame | None:
     """
     TODO: Add docstring
-
+    TODO: Decide of adding more checks for months and years in necessary, e.g., type and range checks
     """
+    # Checks
+    if verbose: print("Beginning pipeline. Running checks...")
+    if states:
+        states_set = set(np.char.upper(states))
+        states_assert_msg = "states must contain only US states abbreviations."
+        assert states_set.issubset(set(US_STATE_ABBREVS)), states_assert_msg
+        states = list(states_set)
 
-    pass
+    if not isinstance(api_key, str):
+        raise TypeError(f"api_key must be of type str, received type: {type(api_key)}")
+
+    if not isinstance(route_path, str):
+        raise TypeError(f"routes_path must be of type str, received type: {type(route_path)}")
+    
+    # lowest year in 1995, all ints
+    # months must be ints in range
+
+    if write_to_file_path and not file_path:
+        file_path_msg = f"You must set a file path to write to."
+        raise ValueError(file_path_msg)
+
+    if not months or months == []:
+        months = range(1, 13)
+
+    # Check for single state
+    single_state = None
+    if states and len(states) == 1:
+        single_state = states[0]
+        if verbose: print(f"Single state condition applied: {single_state}")
+
+    # Build params
+    request_params = {
+        "api_key": api_key, 
+        "route_path": route_path, 
+        "stateCode": single_state
+    }
+
+    # Make requests
+    data_df = _fetch_data(
+        request_params=request_params,
+        years=years,
+        months=months,
+        verbose=verbose
+    )
+
+    # Filter out states, if applicable
+    if states and len(states) > 1:
+        if verbose: print("Filtering data to given states.")
+        data_df = data_df[data_df["state"].isin(states)].reset_index(drop=True)
+
+    # Write or return
+    if verbose: print("Writing/Returning data.")
+    if write_to_file_path:
+        write_dataframe_to_csv(df=data_df, file_path=file_path)
+    else:
+        return data_df
