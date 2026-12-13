@@ -46,7 +46,18 @@ def _make_url_request(
 
 def _check_response_error(raw_response: requests.Response) -> None:
     """
-    TODO: Add docstring
+    Validate a CAMPD API response and raise if the request failed.
+
+    Does nothing on a 200 status code. Otherwise, builds a failure message from the error code
+    or message(s) found in the JSON body from the CAMPD API.
+
+    Args:
+        raw_response: Response object returned by the request to check.
+
+    Raises:
+        RateLimitError: If the status code is 429.
+        ValueError: If the status code is anything other than 200 or 429, with the API's error
+            code/message(s) included in the exception text.
     """
 
     status_code = raw_response.status_code
@@ -72,7 +83,19 @@ def _check_response_error(raw_response: requests.Response) -> None:
     
 def _retrieve_response(request_params: dict[str, Any]) -> List[dict[str, Any]]:
     """
-    TODO: Add docstring
+    Retrieve the JSON records from a CAMPD streaming-services route.
+
+    Args:
+        request_params: Dict of query-string params for the request. Must include "api_key" and
+            "route_path", the latter being appended to the CAMPD base URL.
+
+    Returns:
+        The list of records, each a dict of field names to values, parsed from the response body.
+
+    Raises:
+        ValueError: If "api_key" or "route_path" is missing from request_params, or if the API
+            responds with a non-200 status code.
+        RateLimitError: If the API responds with a 429 status code.
     """
     if not request_params.get("api_key"):
         raise ValueError("No API key was found in the request params.")
@@ -100,11 +123,39 @@ def run_campd_pipeline(
     months: Optional[List[int]] = None, # if empty, get all for given years
     states: Optional[List[str]] = None, # if empty, get for all states available
     write_to_file_path: bool = False,
-    file_path: str = None,
+    file_path: Optional[str] = None,
     verbose: bool = False
 ) -> pd.DataFrame | None:
     """
-    TODO: Add docstring
+    Run the CAMPD ingestion pipeline to fetch a state-by-month panel and write or return it.
+
+    Validates inputs, builds the pipe-delimited query params, requests the route, and 
+    either returns or writes the dataframe.
+
+    Args:
+        api_key: EPA CAMPD API key.
+        route_path: Route path appended to the CAMPD base URL to request data from.
+        years: Years to retrieve data for. Data is only available from 1995 onward.
+        months: Months to retrieve data for, each in [1, 12]. If empty, all months of the given
+            years are retrieved. Defaults to None.
+        states: US state abbreviations to retrieve data for (case-insensitive). If empty, all
+            available states are retrieved. Defaults to None.
+        write_to_file_path: Whether to write the data to a CSV instead of returning it.
+            Defaults to False.
+        file_path: Path of the CSV to write to. Required if write_to_file_path is True.
+            Defaults to None.
+        verbose: Whether to print progress messages. Defaults to False.
+
+    Returns:
+        The retrieved data with a "state" column, or None if the data was written to file_path.
+
+    Raises:
+        TypeError: If api_key or route_path is not a string.
+        AssertionError: If the minimum year is before 1995, any month is outside [1, 12], or
+            states contains values that are not US state abbreviations.
+        ValueError: If write_to_file_path is True and no file_path is given, or if the API
+            request fails.
+        RateLimitError: If the API responds with a 429 status code.
     """
     # Checks
     if verbose: print("Beginning pipeline. Running checks...")
