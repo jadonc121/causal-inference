@@ -240,3 +240,6 @@ notebooks/dev
 CLAUDE.md
 NEXT_STEPS.md
 EIA_CALL_SCHEMATIC.md
+
+# macOS
+.DS_Store
