@@ -9,7 +9,6 @@ from src.ingestion.common import write_dataframe_to_csv
 
 ## CONSTANTS
 CAM_BASE_URL = "https://api.epa.gov/easey/streaming-services/"
-RATE_LIMIT_PAUSE_AMOUNT = 10 # seconds
 
 ## HELPER CLASSES
 class RateLimitError(Exception):
@@ -119,9 +118,9 @@ def _retrieve_response(request_params: dict[str, Any]) -> List[dict[str, Any]]:
 def run_campd_pipeline(
     api_key: str,
     route_path: str,
-    years: List[int], # 1995+
-    months: Optional[List[int]] = None, # if empty, get all for given years
-    states: Optional[List[str]] = None, # if empty, get for all states available
+    years: List[int],
+    months: Optional[List[int]] = None, 
+    states: Optional[List[str]] = None,
     write_to_file_path: bool = False,
     file_path: Optional[str] = None,
     verbose: bool = False
@@ -204,7 +203,7 @@ def run_campd_pipeline(
     data_response = _retrieve_response(request_params=request_params)
     data_df = pd.DataFrame(data_response).rename(columns={"stateCode": "state"})
 
-    # Write or return
+    # Write or return df
     if verbose: print("Writing/Returning data.")
     if write_to_file_path:
         write_dataframe_to_csv(df=data_df, file_path=file_path)
