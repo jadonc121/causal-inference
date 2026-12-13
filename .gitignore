@@ -216,3 +216,30 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Venv
+.venv/
+__pycache__/
+spark-warehouse/
+metastore_db/
+
+# Data
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+*.csv
+*.txt
+*.xlsx
+*.xls
+
+# Dev work
+notebooks/dev
+
+# Claude Code
+CLAUDE.md
+NEXT_STEPS.md
+EIA_CALL_SCHEMATIC.md
+
+# macOS
+.DS_Store
